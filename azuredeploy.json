@@ -1,0 +1,113 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Deploys @varnir/agent-server to Azure Container Apps (Consumption plan, scale to zero). The signing key and the MCP bearer token are secureString parameters so the Azure portal renders them as masked input fields - they are typed there directly and are never written to a file by this template."
+  },
+  "parameters": {
+    "containerAppName": {
+      "type": "string",
+      "defaultValue": "varnir-agent-server",
+      "metadata": {"description": "Name of the container app."}
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {"description": "Azure region for all resources."}
+    },
+    "containerImage": {
+      "type": "string",
+      "defaultValue": "docker.io/varnir/agent-server:0.1.0",
+      "metadata": {"description": "The container image to run, built from apps/agent-server/Dockerfile and pushed to a registry Azure can pull from. Pin an exact version, never :latest."}
+    },
+    "varnirPrivateKey": {
+      "type": "secureString",
+      "metadata": {"description": "The policy-scoped agent key you minted in the scanner's keys card. Typed directly into this masked field - never saved to a file."}
+    },
+    "varnirIdentity": {
+      "type": "string",
+      "metadata": {"description": "The Varnir identity this key belongs to."}
+    },
+    "varnirNetwork": {
+      "type": "string",
+      "defaultValue": "testnet",
+      "metadata": {"description": "The Varnir network to connect to, e.g. testnet."}
+    },
+    "varnirMcpHttpToken": {
+      "type": "secureString",
+      "metadata": {"description": "A bearer token (32+ characters) your MCP client will present to this server. Generate your own, e.g. `openssl rand -hex 32` - never reuse it elsewhere."}
+    }
+  },
+  "variables": {
+    "managedEnvironmentName": "[concat(parameters('containerAppName'), '-env')]",
+    "targetPort": 8787
+  },
+  "resources": [
+    {
+      "type": "Microsoft.App/managedEnvironments",
+      "apiVersion": "2024-03-01",
+      "name": "[variables('managedEnvironmentName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "appLogsConfiguration": {
+          "destination": "azure-monitor"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('containerAppName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.App/managedEnvironments', variables('managedEnvironmentName'))]"
+      ],
+      "properties": {
+        "managedEnvironmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('managedEnvironmentName'))]",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": true,
+            "targetPort": "[variables('targetPort')]",
+            "transport": "auto",
+            "allowInsecure": false
+          },
+          "secrets": [
+            {"name": "varnir-private-key", "value": "[parameters('varnirPrivateKey')]"},
+            {"name": "varnir-mcp-http-token", "value": "[parameters('varnirMcpHttpToken')]"}
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "agent-server",
+              "image": "[parameters('containerImage')]",
+              "resources": {
+                "cpu": 0.5,
+                "memory": "1Gi"
+              },
+              "env": [
+                {"name": "VARNIR_PRIVATE_KEY", "secretRef": "varnir-private-key"},
+                {"name": "VARNIR_IDENTITY", "value": "[parameters('varnirIdentity')]"},
+                {"name": "VARNIR_NETWORK", "value": "[parameters('varnirNetwork')]"},
+                {"name": "VARNIR_MCP_HTTP_TOKEN", "secretRef": "varnir-mcp-http-token"},
+                {"name": "VARNIR_MCP_STDIO", "value": "off"},
+                {"name": "VARNIR_MCP_HTTP", "value": "on"}
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": 0,
+            "maxReplicas": 1
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "fqdn": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.App/containerApps', parameters('containerAppName'))).configuration.ingress.fqdn]"
+    }
+  }
+}

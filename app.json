@@ -1,0 +1,27 @@
+{
+  "name": "varnir-agent-server",
+  "env": {
+    "VARNIR_PRIVATE_KEY": {
+      "description": "The policy-scoped agent key you minted in the scanner's keys card. Typed here, into Cloud Shell's own prompt when the button walks you through deployment - never saved to a file. See https://github.com/Varnir/varnir/tree/main/apps/agent-server#before-you-start before you set this.",
+      "required": true
+    },
+    "VARNIR_IDENTITY": {
+      "description": "The Varnir identity this key belongs to.",
+      "required": true
+    },
+    "VARNIR_NETWORK": {
+      "description": "The Varnir network to connect to, e.g. testnet.",
+      "value": "testnet",
+      "required": true
+    },
+    "VARNIR_MCP_HTTP_TOKEN": {
+      "description": "A bearer token (32+ characters) your MCP client will present to this server. Generate one yourself, e.g. `openssl rand -hex 32` - do not reuse it anywhere else.",
+      "required": true
+    }
+  },
+  "options": {
+    "allow-unauthenticated": true,
+    "memory": "256Mi",
+    "cpu": "1"
+  }
+}

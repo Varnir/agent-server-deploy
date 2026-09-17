@@ -1,0 +1,222 @@
+# =============================================================================
+# COST WARNING - read this before you deploy.
+#
+# Unlike the GCP (Cloud Run) and Azure (Container Apps) templates in this
+# directory, which both scale to zero and are genuinely free while idle,
+# this ECS Fargate + Application Load Balancer stack bills CONTINUOUSLY,
+# roughly £16/month (≈$20/month), regardless of how much - or how little -
+# traffic it serves. The Application Load Balancer alone has an hourly
+# charge with no zero-usage tier, and Fargate here runs one task
+# permanently rather than scaling to zero. Prefer the Cloud Run or Container
+# Apps template unless you specifically need AWS.
+# =============================================================================
+#
+# Deploys @varnir/agent-server to ECS Fargate behind an Application Load
+# Balancer. The signing key and the MCP bearer token are NoEcho parameters,
+# masked in the console, CLI, and API responses (DescribeStacks etc. return
+# "****" for them) - and, deliberately, AWS refuses to accept NoEcho
+# parameters via a CloudFormation quick-create URL's query string at all.
+# There is no way to pre-fill them from a link; you always type them
+# directly into the console's parameter field when you launch this stack.
+# Both values are stored in AWS Secrets Manager (in YOUR OWN account) and
+# handed to the task only via `Secrets` (ValueFrom), never as a plain
+# container `Environment` value - a plain environment string on a task
+# definition is returned as-is by DescribeTaskDefinition, which would
+# defeat the point of NoEcho-ing the parameter in the first place.
+#
+# The key is never written to a file by this flow: it goes from the
+# console's masked field, to a CloudFormation parameter, to a Secrets
+# Manager secret in your account - never to disk, ~/Downloads, a shell
+# history, or anywhere Varnir can see it.
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Varnir agent-server on ECS Fargate + ALB. See the cost warning at the top
+  of this file before deploying.
+
+Parameters:
+  ContainerImage:
+    Type: String
+    Default: docker.io/varnir/agent-server:0.1.0
+    Description: >-
+      The container image to run, built from apps/agent-server/Dockerfile and
+      pushed to a registry ECS can pull from. Pin an exact version, never
+      :latest.
+  VarnirPrivateKey:
+    Type: String
+    NoEcho: true
+    Description: >-
+      The policy-scoped agent key you minted in the scanner's keys card. Type
+      it directly into this console field - it cannot be pre-filled via a
+      quick-create URL, and is never written to a file.
+  VarnirIdentity:
+    Type: String
+    Description: The Varnir identity this key belongs to.
+  VarnirNetwork:
+    Type: String
+    Default: testnet
+    Description: The Varnir network to connect to, e.g. testnet.
+  VarnirMcpHttpToken:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    Description: >-
+      A bearer token (32+ characters) your MCP client will present to this
+      server. Generate your own, e.g. `openssl rand -hex 32` - never reuse it
+      elsewhere. Also NoEcho: typed directly into the console field.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC to deploy into (at least two subnets, in different AZs, below).
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: >-
+      At least two public subnets (with a route to an internet gateway) in
+      different Availability Zones, for the load balancer and the Fargate task.
+
+Resources:
+  PrivateKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${AWS::StackName}-varnir-private-key'
+      Description: Varnir agent signing key. Consumed only via ECS Secrets (ValueFrom).
+      SecretString: !Ref VarnirPrivateKey
+
+  McpHttpTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${AWS::StackName}-varnir-mcp-http-token'
+      Description: Bearer token for the MCP HTTP transport. Consumed only via ECS Secrets.
+      SecretString: !Ref VarnirMcpHttpToken
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}-agent-server'
+      RetentionInDays: 30
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub '${AWS::StackName}-cluster'
+
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: ReadAgentSecrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref PrivateKeySecret
+                  - !Ref McpHttpTokenSecret
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-agent-server'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '512'
+      Memory: '1024'
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: agent-server
+          Image: !Ref ContainerImage
+          PortMappings:
+            - ContainerPort: 8787
+              Protocol: tcp
+          Environment:
+            - {Name: VARNIR_IDENTITY, Value: !Ref VarnirIdentity}
+            - {Name: VARNIR_NETWORK, Value: !Ref VarnirNetwork}
+            - {Name: VARNIR_MCP_STDIO, Value: 'off'}
+            - {Name: VARNIR_MCP_HTTP, Value: 'on'}
+            # ECS/Fargate has no PORT-injection convention (unlike Cloud Run
+            # and Azure Container Apps) - the container port is fixed here
+            # and via the target group below, so this is set explicitly
+            # rather than relied on.
+            - {Name: VARNIR_MCP_HTTP_PORT, Value: '8787'}
+          Secrets:
+            - {Name: VARNIR_PRIVATE_KEY, ValueFrom: !Ref PrivateKeySecret}
+            - {Name: VARNIR_MCP_HTTP_TOKEN, ValueFrom: !Ref McpHttpTokenSecret}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: agent-server
+
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Ingress for the agent-server ALB.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+
+  ServiceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Ingress for the agent-server Fargate task, from the ALB only.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 8787, ToPort: 8787, SourceSecurityGroupId: !Ref AlbSecurityGroup}
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub '${AWS::StackName}-alb'
+      Scheme: internet-facing
+      Subnets: !Ref SubnetIds
+      SecurityGroups: [!Ref AlbSecurityGroup]
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-tg'
+      VpcId: !Ref VpcId
+      Port: 8787
+      Protocol: HTTP
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckPort: '8787'
+
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - {Type: forward, TargetGroupArn: !Ref TargetGroup}
+
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: Listener
+    Properties:
+      ServiceName: !Sub '${AWS::StackName}-service'
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref TaskDefinition
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups: [!Ref ServiceSecurityGroup]
+      LoadBalancers:
+        - {ContainerName: agent-server, ContainerPort: 8787, TargetGroupArn: !Ref TargetGroup}
+
+Outputs:
+  LoadBalancerUrl:
+    Description: Public URL the ALB serves. The MCP endpoint is at /mcp.
+    Value: !Sub 'http://${LoadBalancer.DNSName}'
