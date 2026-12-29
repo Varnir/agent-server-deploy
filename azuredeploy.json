@@ -17,8 +17,8 @@
     },
     "containerImage": {
       "type": "string",
-      "defaultValue": "docker.io/varnir/agent-server:0.1.0",
-      "metadata": {"description": "The container image to run, built from apps/agent-server/Dockerfile and pushed to a registry Azure can pull from. Pin an exact version, never :latest."}
+      "minLength": 1,
+      "metadata": {"description": "Required. The image you built from the agent server's Dockerfile and pushed to your own registry, by digest (registry/name@sha256:<64 hex characters>). Varnir publishes no container image; this container receives your signing key."}
     },
     "varnirPrivateKey": {
       "type": "secureString",
@@ -92,7 +92,9 @@
                 {"name": "VARNIR_NETWORK", "value": "[parameters('varnirNetwork')]"},
                 {"name": "VARNIR_MCP_HTTP_TOKEN", "secretRef": "varnir-mcp-http-token"},
                 {"name": "VARNIR_MCP_STDIO", "value": "off"},
-                {"name": "VARNIR_MCP_HTTP", "value": "on"}
+                {"name": "VARNIR_MCP_HTTP", "value": "on"},
+                {"name": "VARNIR_MCP_HTTP_HOST", "value": "0.0.0.0"},
+                {"name": "VARNIR_MCP_HTTP_ALLOW_REMOTE", "value": "i-understand"}
               ]
             }
           ],

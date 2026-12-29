@@ -24,6 +24,10 @@
 # definition is returned as-is by DescribeTaskDefinition, which would
 # defeat the point of NoEcho-ing the parameter in the first place.
 #
+# The load balancer serves the MCP endpoint over HTTPS only, because every
+# request carries the bearer token. You need a domain name and an AWS
+# Certificate Manager certificate for it in this region (AcmCertificateArn).
+#
 # The key is never written to a file by this flow: it goes from the
 # console's masked field, to a CloudFormation parameter, to a Secrets
 # Manager secret in your account - never to disk, ~/Downloads, a shell
@@ -36,11 +40,18 @@ Description: >-
 Parameters:
   ContainerImage:
     Type: String
-    Default: docker.io/varnir/agent-server:0.1.0
+    # No Default on purpose: Varnir publishes no container image, and this
+    # container receives your signing key. Run only an image you built.
+    AllowedPattern: '^[^\s@]+@sha256:[0-9a-f]{64}$'
+    ConstraintDescription: >-
+      is required: the image you built from the agent server's Dockerfile and
+      pushed to your own registry, with its digest
+      (registry/name@sha256:<64 hex characters>). Varnir publishes no image.
     Description: >-
-      The container image to run, built from apps/agent-server/Dockerfile and
-      pushed to a registry ECS can pull from. Pin an exact version, never
-      :latest.
+      Required. The image you built from the agent server's Dockerfile and
+      pushed to your own registry, by digest
+      (registry/name@sha256:<64 hex characters>). Varnir publishes no
+      container image; this container receives your signing key.
   VarnirPrivateKey:
     Type: String
     NoEcho: true
@@ -71,6 +82,16 @@ Parameters:
     Description: >-
       At least two public subnets (with a route to an internet gateway) in
       different Availability Zones, for the load balancer and the Fargate task.
+  AcmCertificateArn:
+    Type: String
+    AllowedPattern: '^arn:aws[a-z-]*:acm:.+$'
+    ConstraintDescription: must be an ACM certificate ARN (arn:aws:acm:...).
+    Description: >-
+      ARN of an AWS Certificate Manager certificate, in this region, for the
+      domain you will point at the load balancer. The load balancer only
+      serves the MCP endpoint over HTTPS, because every request carries the
+      bearer token. Port 80 is closed in the security group; its listener
+      only redirects, if you open the port yourself.
 
 Resources:
   PrivateKeySecret:
@@ -140,6 +161,8 @@ Resources:
             - {Name: VARNIR_NETWORK, Value: !Ref VarnirNetwork}
             - {Name: VARNIR_MCP_STDIO, Value: 'off'}
             - {Name: VARNIR_MCP_HTTP, Value: 'on'}
+            - {Name: VARNIR_MCP_HTTP_HOST, Value: '0.0.0.0'}
+            - {Name: VARNIR_MCP_HTTP_ALLOW_REMOTE, Value: 'i-understand'}
             # ECS/Fargate has no PORT-injection convention (unlike Cloud Run
             # and Azure Container Apps) - the container port is fixed here
             # and via the target group below, so this is set explicitly
@@ -160,8 +183,13 @@ Resources:
     Properties:
       GroupDescription: Ingress for the agent-server ALB.
       VpcId: !Ref VpcId
+      # Only 443 is open. Port 80 stays closed on purpose: a client set up
+      # with an http:// URL would send its bearer token in plain text on the
+      # first request, before any redirect could help, so it is better for
+      # that request to fail to connect. The HttpRedirectListener below only
+      # answers if you open port 80 yourself, and even then never forwards.
       SecurityGroupIngress:
-        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
 
   ServiceSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -190,18 +218,37 @@ Resources:
       HealthCheckPath: /health
       HealthCheckPort: '8787'
 
-  Listener:
+  # Every MCP request carries the bearer token (VARNIR_MCP_HTTP_TOKEN), so the
+  # load balancer only forwards over TLS. test/deploy-templates.test.ts checks
+  # that no plain-HTTP listener forwards to the target group.
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      Certificates:
+        - {CertificateArn: !Ref AcmCertificateArn}
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      DefaultActions:
+        - {Type: forward, TargetGroupArn: !Ref TargetGroup}
+
+  HttpRedirectListener:
     Type: AWS::ElasticLoadBalancingV2::Listener
     Properties:
       LoadBalancerArn: !Ref LoadBalancer
       Port: 80
       Protocol: HTTP
       DefaultActions:
-        - {Type: forward, TargetGroupArn: !Ref TargetGroup}
+        - Type: redirect
+          RedirectConfig:
+            Protocol: HTTPS
+            Port: '443'
+            StatusCode: HTTP_301
 
   Service:
     Type: AWS::ECS::Service
-    DependsOn: Listener
+    DependsOn: HttpsListener
     Properties:
       ServiceName: !Sub '${AWS::StackName}-service'
       Cluster: !Ref Cluster
@@ -217,6 +264,10 @@ Resources:
         - {ContainerName: agent-server, ContainerPort: 8787, TargetGroupArn: !Ref TargetGroup}
 
 Outputs:
-  LoadBalancerUrl:
-    Description: Public URL the ALB serves. The MCP endpoint is at /mcp.
-    Value: !Sub 'http://${LoadBalancer.DNSName}'
+  LoadBalancerDnsName:
+    Description: >-
+      The load balancer's DNS name. Point your certificate's domain at it (a
+      CNAME or alias record) and use https://<that domain>/mcp; the
+      certificate does not cover this name, so a client calling it directly
+      will reject the TLS connection.
+    Value: !GetAtt LoadBalancer.DNSName

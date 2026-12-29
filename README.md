@@ -48,6 +48,14 @@ That is not squeamishness. A downloaded file holding a signing key lands in
 `~/Downloads`, gets swept into cloud backup, and a pasted command lands in
 shell history — three copies you did not intend and will not remember.
 
+## Build your own image
+
+**Varnir publishes no container image.** This container receives your signing
+key, so run only an image you built yourself, or one from someone you trust
+with that key. The Azure and AWS templates have no default image and ask for
+yours; [DEPLOY.md](./DEPLOY.md#build-your-own-image) has the two commands. AWS
+also needs a domain name and a certificate, because it serves HTTPS only.
+
 ## Templates
 
 See [DEPLOY.md](./DEPLOY.md) for the button URLs, prerequisites and the exact

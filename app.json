@@ -2,7 +2,7 @@
   "name": "varnir-agent-server",
   "env": {
     "VARNIR_PRIVATE_KEY": {
-      "description": "The policy-scoped agent key you minted in the scanner's keys card. Typed here, into Cloud Shell's own prompt when the button walks you through deployment - never saved to a file. See https://github.com/Varnir/varnir/tree/main/apps/agent-server#before-you-start before you set this.",
+      "description": "The policy-scoped agent key you minted in the scanner's keys card. Typed here, into Cloud Shell's own prompt when the button walks you through deployment - never saved to a file. Note: the button stores it as a plain environment variable on the service, readable by anyone with Viewer access to your project. To keep it in Secret Manager instead, deploy with gcloud --set-secrets as deploy/README.md describes. See https://github.com/Varnir/agent-server#before-you-start before you set this.",
       "required": true
     },
     "VARNIR_IDENTITY": {
@@ -16,6 +16,16 @@
     },
     "VARNIR_MCP_HTTP_TOKEN": {
       "description": "A bearer token (32+ characters) your MCP client will present to this server. Generate one yourself, e.g. `openssl rand -hex 32` - do not reuse it anywhere else.",
+      "required": true
+    },
+    "VARNIR_MCP_HTTP_HOST": {
+      "description": "Must be 0.0.0.0 so the process accepts traffic from Cloud Run's ingress inside the container (127.0.0.1 would only accept connections from inside the same container, which Cloud Run's proxy is not).",
+      "value": "0.0.0.0",
+      "required": true
+    },
+    "VARNIR_MCP_HTTP_ALLOW_REMOTE": {
+      "description": "Required exactly as 'i-understand' whenever VARNIR_MCP_HTTP_HOST is non-loopback. The endpoint stays bearer-token authenticated via VARNIR_MCP_HTTP_TOKEN regardless.",
+      "value": "i-understand",
       "required": true
     }
   },
